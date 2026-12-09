@@ -13,9 +13,9 @@ function gamI = invertGamma(gam)
 
 N = length(gam);
 x = (0:N-1)/(N-1);
-gamI = interp1(gam,x,x,'pchip');
-if isnan(gamI(N))
-    gamI(N) = 1;
-else
-    gamI = gamI./gamI(N);
-end
+% repeated values of gam (flat pieces) are merged, taking the mean of their
+% x values, so interp1 has distinct sample points
+[gu, ~, ic] = unique(gam(:));
+xu = accumarray(ic, x(:), [], @mean);
+gamI = interp1(gu, xu, x, 'pchip');
+gamI = (gamI - gamI(1))./(gamI(N) - gamI(1));

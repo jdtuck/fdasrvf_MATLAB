@@ -7,7 +7,7 @@ function gam = rgam(N, sigma, num)
 % 
 % Input:
 % N: length of warping function
-% sigma: variance of warping functions
+% sigma: standard deviation of the Fourier coefficients
 % num: number of warping functions
 % 
 % Output:

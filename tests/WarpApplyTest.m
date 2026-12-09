@@ -70,6 +70,22 @@ classdef WarpApplyTest < matlab.unittest.TestCase
                 'Double gamma inversion did not recover the original');
         end
 
+        function testInvertGammaFlatPiece(testCase)
+            % A warp with a flat piece (repeated values) inverts without error
+            % and the inverse is a valid warp: finite, nondecreasing, 0 to 1
+            g = linspace(0, 1, testCase.M);
+            k = round(testCase.M/3);
+            g(k:k+10) = g(k);
+            g = g/g(end);
+            gi = invertGamma(g);
+            testCase.verifyEqual(size(gi), [1 testCase.M]);
+            testCase.verifyTrue(all(isfinite(gi)), 'Inverse has NaN/Inf');
+            testCase.verifyGreaterThanOrEqual(min(diff(gi)), -1e-12, ...
+                'Inverse is not nondecreasing');
+            testCase.verifyEqual(gi(1), 0, 'AbsTol', 1e-12);
+            testCase.verifyEqual(gi(end), 1, 'AbsTol', 1e-12);
+        end
+
         function testWarpComposeInverse(testCase)
             % Warping by gamma then by its inverse is ~identity on the interior
             % (endpoints are excluded because interpolation can be unstable there)
