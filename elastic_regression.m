@@ -61,7 +61,6 @@ classdef elastic_regression
             %   f: (M,N): matrix defining N functions of M samples
             %   y: response vector
             %   time: time vector of length M
-            error('function not working properly');
             a = size(time,1);
             if (a ~=1)
                 time = time';
@@ -149,13 +148,13 @@ classdef elastic_regression
             obj.SSE = zeros(1,option.max_itr);
             
             while itr <= option.max_itr
-                fprintf('Iteration % %d\n', itr);
+                fprintf('Iteration: %d\n', itr);
                 % align data
                 obj.fn = zeros(M,N);
                 obj.qn = zeros(M,N);
                 for k = 1:N
                     obj.fn(:,k) = warp_f_gamma(obj.f(:,k),obj.gamma(:,k),obj.time);
-                    obj.qn(:,k) = f_to_srvf(obj.fn(:,k),obj.time);
+                    obj.qn(:,k) = warp_q_gamma(obj.q(:,k),obj.gamma(:,k),obj.time);
                 end
                 
                 % OLS using basis
@@ -169,7 +168,7 @@ classdef elastic_regression
                 R = zeros(Nb+1, Nb+1);
                 for ii = 2:Nb+1
                     for jj = 2 :Nb+1
-                        R(ii,jj) = trapz(obj.time, Bdiff(:,ii-1).*Bdiff(:,ii-1));
+                        R(ii,jj) = trapz(obj.time, Bdiff(:,ii-1).*Bdiff(:,jj-1));
                     end
                 end
                 
@@ -183,7 +182,7 @@ classdef elastic_regression
                 
                 % compute the SSE
                 int_X = zeros(N,1);
-                for ii = 1 %N
+                for ii = 1:N
                     int_X(ii) = trapz(obj.time, obj.qn(:,ii).*obj.beta);
                 end
                 
@@ -197,7 +196,7 @@ classdef elastic_regression
                             obj.q(:,ii), obj.y(ii), obj.alpha);
                     end
                 else
-                    for ii=1 %N
+                    for ii=1:N
                         gamma_new(:,ii) = regression_warp(obj.beta, obj.time, ...
                             obj.q(:,ii), obj.y(ii), obj.alpha);
                     end
@@ -213,20 +212,20 @@ classdef elastic_regression
             end
             
             % last step with centering of gamma
-            gamI = SqrtMeanInverse(gamma_new.');
+            gamI = SqrtMeanInverse(gamma_new);
             obj.beta = warp_q_gamma(obj.beta,gamI,obj.time);
             for k = 1:N
-                obj.qn(:,k) = warp_q_gamma(obj.qn(:,k),gamI,obj.time);
-                obj.fn(:,k) = warp_f_gama(obj.fn(:,k),gamI,obj.time);
-                obj.gamma(:, k) = warp_f_gamma(gamma_new(:,k),gamI,obj.time);
+                obj.gamma(:,k) = warp_f_gamma(gamma_new(:,k),gamI,linspace(0,1,M));
+                obj.fn(:,k) = warp_f_gamma(obj.f(:,k),obj.gamma(:,k),obj.time);
+                obj.qn(:,k) = warp_q_gamma(obj.q(:,k),obj.gamma(:,k),obj.time);
             end
             
             
             obj.b = obj.b(2:end);
-            obj.SSE = obj.SSE(1:itr-1);
+            obj.SSE = obj.SSE(1:min(itr,option.max_itr));
             
             if option.parallel == 1 && option.closepool == 1
-                if isempty(gcp('nocreate'))
+                if ~isempty(gcp('nocreate'))
                     delete(gcp('nocreate'))
                 end
             end
@@ -255,38 +254,37 @@ classdef elastic_regression
             % structure with fields:
             % y_pred: predicted value or probability (depends on model type)
             % SSE: sum of squared errors if truth available
-            if (exist(newdata))
+            if nargin > 1
+                if isfield(newdata,'smooth') && newdata.smooth == 1
+                    newdata.f = smooth_data(newdata.f, newdata.sparam);
+                end
                 q1 = f_to_srvf(newdata.f,newdata.time);
-                n = size(q1,2);
-                y_pred = zeros(n,1);
-                for ii = 1:n
-                    difference = obj.q - repmat(q1(:,ii),1,size(obj.q,2));
-                    dist = sum(abs(difference).^2).^(1/2);
-                    [~, argmin] = min(dist);
-                    q_tmp = warp_q_gamma(q1(:,ii), obj.gamma(:,argmin), newdata.time);
-                    
-                    y_pred(ii) = obj.alpha + trapz(newdata.time, q_tmp.' .* obj.beta);
+                time1 = newdata.time;
+                y1 = [];
+                if isfield(newdata,'y')
+                    y1 = newdata.y(:);
                 end
-                if (isempty(newdata.y))
-                    out.SSE = NaN;
-                else
-                    out.SSE = sum((newdata.y-y_pred).^2);
-                end
-                out.y_pred = y_pred;
             else
-                n = size(obj.q,2);
-                y_pred = zeros(n,1);
-                for ii = 1:n
-                    difference = obj.q - repmat(obj.q(:,ii),1,size(obj.q,2));
-                    dist = sum(abs(difference).^2).^(1/2);
-                    [~, argmin] = min(dist);
-                    q_tmp = warp_q_gamma(obj.q(:,ii), obj.gamma(:,argmin), newdata.time);
-                    
-                    y_pred(ii) = obj.alpha + trapz(obj.time, q_tmp.' .* obj.beta);
-                end
+                q1 = obj.q;
+                time1 = obj.time;
+                y1 = obj.y;
+            end
+            
+            n = size(q1,2);
+            y_pred = zeros(n,1);
+            for ii = 1:n
+                % use the warping function of the closest training function
+                [~, argmin] = min(sum((obj.q - q1(:,ii)).^2));
+                q_tmp = warp_q_gamma(q1(:,ii), obj.gamma(:,argmin), time1);
                 
-                out.SSE = sum((obj.y-y_pred).^2);
-                out.y_pred = y_pred;
+                y_pred(ii) = obj.alpha + trapz(time1, q_tmp.' .* obj.beta);
+            end
+            
+            out.y_pred = y_pred;
+            if isempty(y1)
+                out.SSE = NaN;
+            else
+                out.SSE = sum((y1-y_pred).^2);
             end
         end
     end
@@ -308,7 +306,7 @@ mrn = f(2);
 mrp_ind = 1;  % most recent positive index
 mrn_ind = 2;  % most recent negative index
 
-for ii = 3 %max_itr
+for ii = 3:max_itr
     x1 = a(mrp_ind);
     x2 = a(mrn_ind);
     y1 = mrp;
@@ -317,7 +315,7 @@ for ii = 3 %max_itr
     
     gam_m = a(ii) * gmax + (1 - a(ii)) * gmin;
     gamdev = gradient(gam_m, 1/(M-1));
-    qtmp = interp1(t, q, (t(end)-t(1)).*gam_m + t(1)).*sqrt(gamdev);
+    qtmp = interp1(t, q, (t(end)-t(1)).*gam_m + t(1)).*sqrt(max(gamdev,0));
     f(ii) = trapz(t, qtmp.*bt) - Y;
     
     if abs(f(ii)) < 1e-5
@@ -338,16 +336,18 @@ end
 function gamma_new = regression_warp(beta, t, q, y, alpha)
 % calculates optimal warping for function linear regression
 M = length(t);
-beta = beta';
-q = q';
+beta = beta(:);
+q = q(:);
 gam_M = optimum_reparam(beta,q,t,0);
+gam_M = gam_M(:);
 gamdev = gradient(gam_M, 1/(M-1));
-qM = interp1(t, q, (t(end)-t(1)).*gam_M + t(1)).*sqrt(gamdev);
+qM = interp1(t, q, (t(end)-t(1)).*gam_M + t(1)).*sqrt(max(gamdev,0));
 y_M = trapz(t, qM.*beta);
 
 gam_m = optimum_reparam(-1.*beta,q,t,0);
+gam_m = gam_m(:);
 gamdev = gradient(gam_m, 1/(M-1));
-qm = interp1(t, q, (t(end)-t(1)).*gam_m + t(1)).*sqrt(gamdev);
+qm = interp1(t, q, (t(end)-t(1)).*gam_m + t(1)).*sqrt(max(gamdev,0));
 y_m = trapz(t, qm.*beta);
 
 if y > alpha + y_M

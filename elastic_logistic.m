@@ -60,14 +60,13 @@ classdef elastic_logistic
             %   f: (M,N): matrix defining N functions of M samples
             %   y: response vector
             %   time: time vector of length M
-            error('function not working properly');
             a = size(time,1);
             if (a ~=1)
                 time = time';
             end
             
             obj.f = f;
-            obj.y = y;
+            obj.y = y(:);
             obj.time = time;
         end
         
@@ -94,7 +93,7 @@ classdef elastic_logistic
             % option.max_itr = 20; % maximum number of iterations
             %
             % Output:
-            % elastic_mlogistic object
+            % elastic_logistic object
             
             arguments
                 obj
@@ -114,7 +113,6 @@ classdef elastic_logistic
             
             %% Initialize
             
-            binsize = mean(diff(obj.time));
             [M, N] = size(obj.f);
             
             if option.smooth == 1
@@ -123,13 +121,13 @@ classdef elastic_logistic
             
             % create B-spline basis
             if isempty(option.B)
-                obj.B = create_basismatrix(t, option.df, 4);
+                obj.B = create_basismatrix(obj.time, option.df, 4);
             else
                 obj.B = option.B;
             end
             Nb = size(obj.B,2);
             
-            obj.q = f_to_srvf(obj.f,t);
+            obj.q = f_to_srvf(obj.f,obj.time);
             
             obj.gamma = repmat(linspace(0,1,M)',1,N);
             
@@ -143,7 +141,7 @@ classdef elastic_logistic
                 obj.qn = zeros(M,N);
                 for k = 1:N
                     obj.fn(:,k) = warp_f_gamma(obj.f(:,k),obj.gamma(:,k),obj.time);
-                    obj.qn(:,k) = f_to_srvf(obj.fn(:,k),obj.time);
+                    obj.qn(:,k) = warp_q_gamma(obj.q(:,k),obj.gamma(:,k),obj.time);
                 end
                 
                 Phi = ones(N, Nb+1);
@@ -157,7 +155,7 @@ classdef elastic_logistic
                 options = optimoptions("fminunc",Algorithm="quasi-newton", ...
                     SpecifyObjectiveGradient=true,Display="off");
                 b0 = zeros(Nb+1, 1);
-                obj.b = fminunc(@(b) logit_optim(b,Phi,y),b0,options);
+                obj.b = fminunc(@(b) logit_optim(b,Phi,obj.y),b0,options);
                 
                 obj.alpha = obj.b(1);
                 obj.beta = obj.B * obj.b(2:Nb+1);
@@ -188,13 +186,16 @@ classdef elastic_logistic
                 itr = itr + 1;
             end
             obj.gamma = gamma_new;
-            
+            for k = 1:N
+                obj.fn(:,k) = warp_f_gamma(obj.f(:,k),obj.gamma(:,k),obj.time);
+                obj.qn(:,k) = warp_q_gamma(obj.q(:,k),obj.gamma(:,k),obj.time);
+            end
             
             obj.b = obj.b(2:end);
-            obj.Loss = LL(1:itr-1);
+            obj.Loss = LL(1:min(itr,option.max_itr));
             
             if option.parallel == 1 && option.closepool == 1
-                if isempty(gcp('nocreate'))
+                if ~isempty(gcp('nocreate'))
                     delete(gcp('nocreate'))
                 end
             end
@@ -222,53 +223,42 @@ classdef elastic_logistic
             %
             % Output:
             % structure with fields:
-            % y_labels: predicted labels
+            % y_pred: predicted probability of class 1
+            % y_labels: predicted labels (-1 or 1)
             % PC: probability of classification if truth available
-            if (exist(newdata))
+            if nargin > 1
+                if isfield(newdata,'smooth') && newdata.smooth == 1
+                    newdata.f = smooth_data(newdata.f, newdata.sparam);
+                end
                 q1 = f_to_srvf(newdata.f,newdata.time);
-                n = size(q1,2);
-                y_pred = zeros(n,1);
-                for ii = 1:n
-                    difference = obj.q - repmat(q1(:,ii),1,size(obj.q,2));
-                    dist = sum(abs(difference).^2).^(1/2);
-                    [~, argmin] = min(dist);
-                    q_tmp = warp_q_gamma(q1(:,ii), obj.gamma(:,argmin), newdata.time);
-                    
-                    y_pred(ii) = obj.alpha + trapz(newdata.time, q_tmp.' .* obj.beta);
+                time1 = newdata.time;
+                y1 = [];
+                if isfield(newdata,'y')
+                    y1 = newdata.y(:);
                 end
-                y_pred = phi(y_pred);
-                out.y_labels = ones(1,n);
-                out.y_labels(y_pred < 0.5) = -1;
-                if (isempty(newdata.y))
-                    out.PC = NaN;
-                else
-                    TP = sum(newdata.y(out.y_labels == 1) == 1);
-                    FP = sum(newdata.y(out.y_labels == -1) == 1);
-                    TN = sum(newdata.y(out.y_labels == -1) == -1);
-                    FN = sum(newdata.y(out.y_labels == 1) == -1);
-                    out.PC = (TP+TN)/(TP+FP+FN+TN);
-                end
-                
             else
-                n = size(obj.q,2);
-                y_pred = zeros(n,1);
-                for ii = 1:n
-                    difference = obj.q - repmat(obj.q(:,ii),1,size(obj.q,2));
-                    dist = sum(abs(difference).^2).^(1/2);
-                    [~, argmin] = min(dist);
-                    q_tmp = warp_q_gamma(obj.q(:,ii), obj.gamma(:,argmin), newdata.time);
-                    
-                    y_pred(ii) = obj.alpha + trapz(obj.time, q_tmp.' .* obj.beta);
-                end
-                y_pred = phi(y_pred);
-                out.y_labels = ones(1,n);
-                out.y_labels(y_pred < 0.5) = -1;
-                TP = sum(obj.y(out.y_labels == 1) == 1);
-                FP = sum(obj.y(out.y_labels == -1) == 1);
-                TN = sum(obj.y(out.y_labels == -1) == -1);
-                FN = sum(obj.y(out.y_labels == 1) == -1);
-                out.PC = (TP+TN)/(TP+FP+FN+TN);
+                q1 = obj.q;
+                time1 = obj.time;
+                y1 = obj.y;
+            end
+            
+            n = size(q1,2);
+            y_pred = zeros(n,1);
+            for ii = 1:n
+                % use the warping function of the closest training function
+                [~, argmin] = min(sum((obj.q - q1(:,ii)).^2));
+                q_tmp = warp_q_gamma(q1(:,ii), obj.gamma(:,argmin), time1);
                 
+                y_pred(ii) = obj.alpha + trapz(time1, q_tmp.' .* obj.beta);
+            end
+            
+            out.y_pred = phi(y_pred);
+            out.y_labels = ones(n,1);
+            out.y_labels(out.y_pred < 0.5) = -1;
+            if isempty(y1)
+                out.PC = NaN;
+            else
+                out.PC = mean(y1 == out.y_labels);
             end
         end
     end
@@ -323,11 +313,12 @@ end
 
 function gamma = logistic_warp(beta, t, q, y)
 % calculates optimal warping for functional logistic regression
-q = q.';
+beta = beta(:);
+q = q(:);
 if y == 1
-    gamma = optimum_reparam(beta',q,t,0);
+    gamma = optimum_reparam(beta,q,t,0);
 elseif y == -1
-    gamma = optimum_reparam(-1.*beta',q,t,0);
+    gamma = optimum_reparam(-1.*beta,q,t,0);
 end
 end
 
