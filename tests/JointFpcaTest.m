@@ -58,6 +58,19 @@ classdef JointFpcaTest < matlab.unittest.TestCase
             testCase.verifyTrue(all(isfinite(pca.coef(:))));
         end
 
+        function testDirectionsMoveFeaturesLikeTheData(testCase, log_der, srvf)
+            t = linspace(0, 1, 101)';
+            center = 0.4 + 0.05*zscore((1:15).^1.5);
+            w = fdawarp(exp(-(t - center).^2/(2*0.08^2)), t);
+            w = w.time_warping();
+            pca = fdajpca(w, log_der);
+            pca = pca.calc_fpca(0.99, 50, -1:1, srvf);
+            p = polyfit(pca.coef(:,1), center(:), 1);
+            expected = p(2) + p(1)*[-1 0 1]*sqrt(pca.latent(1));
+            [~, i] = max(pca.f_pca(:,:,1));
+            testCase.verifyEqual(t(i)', expected, 'AbsTol', 0.02);
+        end
+
         function testNoPhaseVariability(testCase)
             w = testCase.warp;
             w.gam = repmat(linspace(0,1,size(w.fn,1))', 1, size(w.fn,2));

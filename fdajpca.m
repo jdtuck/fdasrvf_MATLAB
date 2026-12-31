@@ -163,6 +163,9 @@ classdef fdajpca
                 for i = 1:length(stds)
                     qhat = obj.mqn + Psi_q(:,j) * stds(i)*sqrt(sz(j));
                     vechat = Psi_h(:,j) * (stds(i)*sqrt(sz(j)))/obj.C;
+                    if obj.log_der
+                        vechat = vechat + obj.mu_psi; % mean of vec
+                    end
                     if srvf
                         if obj.log_der
                             gamhat = h_to_gam(vechat);
@@ -174,6 +177,8 @@ classdef fdajpca
                         if (sum(vechat)==0)
                             gamhat = linspace(0,1,M);
                         end
+                        % fn(t) = f(gam(t)), so the inverse maps back to f
+                        gamhat = invertGamma(gamhat);
                         
                         fhat = cumtrapzmid(time, qhat(1:M).*abs(qhat(1:M)),sign(qhat(M+1)).*(qhat(M+1)^2), id);
                         obj.f_pca(:,i,j) = warp_f_gamma(fhat, gamhat, linspace(0,1,M));
@@ -189,6 +194,8 @@ classdef fdajpca
                         if (sum(vechat)==0)
                             gamhat = linspace(0,1,M);
                         end
+                        % fn(t) = f(gam(t)), so the inverse maps back to f
+                        gamhat = invertGamma(gamhat);
                         
                         obj.f_pca(:,i,j) = warp_f_gamma(qhat, gamhat, linspace(0,1,M));
                         obj.q_pca(:,i,j) = f_to_srvf(obj.f_pca(:,i,j), linspace(0,1,M));
