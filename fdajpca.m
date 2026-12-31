@@ -122,7 +122,6 @@ classdef fdajpca
             fn = obj.warp_data.fn;
             time = obj.warp_data.time;
             qn = obj.warp_data.qn;
-            q0 = obj.warp_data.q0;
             gam = obj.warp_data.gam;
 
             [M, ~] = size(qn);
@@ -147,10 +146,9 @@ classdef fdajpca
             end
             
             % joint fPCA
-            f1 = @(x)find_C(x, obj.qn1, obj.vec, q0, obj.mu_psi, srvf, obj.log_der, 0.99);
-            obj.C = fminbnd(f1, 0, 1e4);
+            obj.C = choose_C(obj.qn1, obj.vec, time, id, obj.mu_psi, srvf, obj.log_der, var_exp);
             
-            [~, ~, cz, Psi_q, Psi_h, sz, obj.U, Uh, obj.Uz] = jointfPCAd(obj.qn1, obj.vec, obj.C, obj.mu_psi, srvf, obj.log_der, var_exp);
+            [cz, Psi_q, Psi_h, sz, obj.U, Uh, obj.Uz] = jointfPCAd(obj.qn1, obj.vec, obj.C, var_exp);
             
             vc = obj.C*obj.vec;
             obj.mv = mean(vc, 2);
@@ -165,6 +163,9 @@ classdef fdajpca
                 for i = 1:length(stds)
                     qhat = obj.mqn + Psi_q(:,j) * stds(i)*sqrt(sz(j));
                     vechat = Psi_h(:,j) * (stds(i)*sqrt(sz(j)))/obj.C;
+                    if obj.log_der
+                        vechat = vechat + obj.mu_psi; % mean of vec
+                    end
                     if srvf
                         if obj.log_der
                             gamhat = h_to_gam(vechat);
@@ -176,6 +177,8 @@ classdef fdajpca
                         if (sum(vechat)==0)
                             gamhat = linspace(0,1,M);
                         end
+                        % fn(t) = f(gam(t)), so the inverse maps back to f
+                        gamhat = invertGamma(gamhat);
                         
                         fhat = cumtrapzmid(time, qhat(1:M).*abs(qhat(1:M)),sign(qhat(M+1)).*(qhat(M+1)^2), id);
                         obj.f_pca(:,i,j) = warp_f_gamma(fhat, gamhat, linspace(0,1,M));
@@ -191,6 +194,8 @@ classdef fdajpca
                         if (sum(vechat)==0)
                             gamhat = linspace(0,1,M);
                         end
+                        % fn(t) = f(gam(t)), so the inverse maps back to f
+                        gamhat = invertGamma(gamhat);
                         
                         obj.f_pca(:,i,j) = warp_f_gamma(qhat, gamhat, linspace(0,1,M));
                         obj.q_pca(:,i,j) = f_to_srvf(obj.f_pca(:,i,j), linspace(0,1,M));
@@ -326,9 +331,7 @@ classdef fdajpca
     end
 end
 
-function [qhat, gamhat, cz, Psi_q, Psi_h, sz, U, Uv, Uz] = jointfPCAd(qn, vec, C, mu_psi, srvf, log_der, var_exp)
-[M, N] = size(qn);
-
+function [cz, Psi_q, Psi_h, sz, U, Uv, Uz] = jointfPCAd(qn, vec, C, var_exp)
 % run univariate fpca
 % q space
 K = cov(qn.');
@@ -375,46 +378,80 @@ cz = Xi * Uz;
 Psi_q = U * Uz(1:no_q,:);
 Psi_h = Uv * Uz((no_q+1):end, :);
 
-vhat = Psi_h * cz';
+end
+
+function C = choose_C(qn, vec, time, id, mu_psi, srvf, log_der, var_exp)
+% CHOOSE_C Weight of phase relative to amplitude
+% The weight minimizes the error, in the original function space, of the
+% reconstruction from a truncated joint basis. Without truncation the
+% reconstruction does not depend on C.
+mq = mean(qn, 2);
+mv = mean(vec, 2);
+qc = qn - mq;
+vc = vec - mv;
+var_q = sum(qc(:).^2);
+var_v = sum(vc(:).^2);
+if var_q == 0 || var_v <= eps*numel(vec)
+    C = 1; % no amplitude or no phase variability
+    return
+end
+
+% start from the weight giving amplitude and phase equal total variance
+C0 = sqrt(var_q / var_v);
+s2 = svd([qc; C0*vc], 'econ').^2;
+no = find(cumsum(s2) >= var_exp*sum(s2), 1, 'first');
+if isempty(no) || no >= size(qn,2) - 1
+    % (nearly) untruncated, so the error would not identify C
+    no = find(cumsum(s2) >= 0.99*sum(s2), 1, 'first');
+end
+
+f = joint_to_f(qn, vec, time, id, mu_psi, srvf, log_der);
+
+% the error can have several local minima: scan, then refine the best
+logC = log(C0) + linspace(-log(10), log(10), 9);
+err = arrayfun(@trunc_err, logC);
+[err_best, j] = min(err);
+[x, err_x] = fminbnd(@trunc_err, logC(max(j-1,1)), logC(min(j+1,9)), ...
+    optimset('TolX', 0.02, 'Display', 'off'));
+if err_x > err_best
+    x = logC(j);
+end
+C = exp(x);
+
+    function err = trunc_err(logC)
+        Cx = exp(logC);
+        [U, S, V] = svd([qc; Cx*vc], 'econ');
+        g = U(:,1:no) * S(1:no,1:no) * V(:,1:no)';
+        M1 = size(qn, 1);
+        fhat = joint_to_f(g(1:M1,:) + mq, g(M1+1:end,:)/Cx + mv, ...
+            time, id, mu_psi, srvf, log_der);
+        err = mean((fhat(:) - f(:)).^2);
+    end
+end
+
+function f = joint_to_f(qn, vec, time, id, mu_psi, srvf, log_der)
+% JOINT_TO_F Functions before alignment from their amplitude (qn) and phase
+% (vec) representations, one function per column
+time = time(:);
+M = length(time);
 if srvf
-    gamhat = zeros(M-1,N);
+    fn = cumtrapz(time, qn(1:M,:).*abs(qn(1:M,:)));
+    fn = fn - fn(id,:) + sign(qn(M+1,:)).*qn(M+1,:).^2;
 else
-    gamhat = zeros(M,N);
-end
-if log_der
-    gamhat = h_to_gam(vhat/C);
-else
-    for ii = 1:N
-        psihat = exp_map(mu_psi,vhat(:,ii)/C);
-        if srvf
-            gamhat(:,ii) = cumtrapz(linspace(0,1,M-1), psihat.*psihat);
-        else
-            gamhat(:,ii) = cumtrapz(linspace(0,1,M), psihat.*psihat);
-        end
-    end
+    fn = qn;
 end
 
-qhat = Psi_q * cz' + mqn;
-
-end
-
-function [out] = find_C(C, qn, vec, q0, mu_psi, srvf, log_der, var_exp)
-[qhat, gamhat, ~, ~, ~, ~, ~, ~, ~] = jointfPCAd(qn, vec, C, mu_psi, srvf, log_der, var_exp);
-[M, N] = size(qn);
-
-d = zeros(1,N);
-for i = 1:N
-    if srvf
-        time = linspace(0,1,M-1);
-        tmp = warp_q_gamma(qhat(1:(M-1),i), invertGamma(gamhat(:,i)), time);
+f = zeros(M, size(qn,2));
+t01 = (time - time(1)) / (time(end) - time(1));
+for i = 1:size(qn,2)
+    if log_der
+        gam_dev = exp(vec(:,i) - max(vec(:,i)));
     else
-        time = linspace(0,1,M);
-        tmp = warp_q_gamma(qhat(:,i), invertGamma(gamhat(:,i)), time);
+        gam_dev = exp_map(mu_psi, vec(:,i)).^2;
     end
-    d(i) = trapz(time,(tmp-q0(:,i)).^2);
+    % keep the warping function strictly increasing, so it can be inverted
+    gam = cumtrapz(max(gam_dev, 1e-8*max(gam_dev)));
+    % fn(t) = f(gam(t)), so f is fn interpolated from the points gam(t)
+    f(:,i) = interp1(gam/gam(end), fn(:,i), t01);
 end
-
-out = mean(d);
-
 end
-
