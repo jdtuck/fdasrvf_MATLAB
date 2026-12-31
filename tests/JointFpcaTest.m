@@ -71,6 +71,27 @@ classdef JointFpcaTest < matlab.unittest.TestCase
             testCase.verifyEqual(t(i)', expected, 'AbsTol', 0.02);
         end
 
+        function testGaussModelKeepsHeightLocationLink(testCase)
+            t = linspace(0, 1, 101)';
+            center = 0.4 + 0.05*zscore((1:15).^1.5);
+            % taller bumps sit further to the right
+            f = (1 + 4*(center - 0.4)).*exp(-(t - center).^2/(2*0.08^2));
+            w = fdawarp(f, t);
+            w = w.time_warping();
+            s = rng;
+            testCase.addTeardown(@() rng(s));
+            rng(1);
+            out = joint_gauss_model(w, 200, 0.99);
+            [height, i] = max(out.ft);
+            r = corrcoef(t(i), height);
+            testCase.verifyGreaterThan(r(1,2), 0.9);
+            % gams are warps from the original to the aligned samples: fs = ft(gams)
+            for k = 1:200
+                testCase.verifyEqual(interp1(t, out.ft(:,k), out.gams(:,k)), ...
+                    out.fs(:,k), 'AbsTol', 0.05);
+            end
+        end
+
         function testNoPhaseVariability(testCase)
             w = testCase.warp;
             w.gam = repmat(linspace(0,1,size(w.fn,1))', 1, size(w.fn,2));

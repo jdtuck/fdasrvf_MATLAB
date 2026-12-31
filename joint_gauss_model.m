@@ -55,7 +55,7 @@ vechat = Psi_h * (vals.'/C);
 gamhat = zeros(M, n);
 for ii = 1:n
     if jfpca.log_der
-        gam_tmp = h_to_gam(vechat(:, ii));
+        gam_tmp = h_to_gam(jfpca.mu_psi + vechat(:, ii));
         gamhat(:,ii) = (gam_tmp - min(gam_tmp))/(max(gam_tmp)-min(gam_tmp));
     else
         psihat = exp_map(jfpca.mu_psi,vechat(:, ii));
@@ -70,11 +70,11 @@ fhat = zeros(M,n);
 for ii = 1:n
     if jfpca.srvf
         fhat(:,ii) = cumtrapzmid(time, qhat(1:M,ii).*abs(qhat(1:M,ii)), sign(qhat(M+1,ii)).*(qhat(M+1,ii)^2), id);
-        ft(:,ii) = warp_f_gamma(fhat(:,ii), gamhat(:,ii), linspace(0,1,M));
     else
         fhat(:,ii) = qhat(:,ii);
-        ft(:,ii) = warp_f_gamma(fhat(:,ii), gamhat(:,ii), linspace(0,1,M));
     end
+    % fhat(t) = ft(gamhat(t)), so the inverse maps back to ft
+    ft(:,ii) = warp_f_gamma(fhat(:,ii), invertGamma(gamhat(:,ii)), linspace(0,1,M));
 end
 
 out_warp.fs = fhat;
